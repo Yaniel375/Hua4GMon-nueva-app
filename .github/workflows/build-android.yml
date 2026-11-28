@@ -1,0 +1,138 @@
+name: Build Android APK
+
+on:
+  # Cada push a main compila una APK nueva.
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Versión de imagen fijada: ubuntu-latest pasará a 26.04, y para ella
+    # buildozer exige p4a develop, API 36 y NDK 29 — no es nuestro stack
+    # anclado (igual que en el proyecto original Hua4GMon).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120         # normalmente ~20 min; sin caché SDK/NDK, más
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Revisión rápida de sintaxis antes de la compilación larga.
+      - name: Check Python syntax
+        shell: bash
+        run: python3 -m compileall -q main.py core ui
+
+      # La entrada es main.py (Kivy). Se compila en una carpeta aparte.
+      - name: Stage Android sources
+        shell: bash
+        run: |
+          rm -rf build-android
+          mkdir -p build-android/assets/fonts
+          cp main.py build-android/main.py
+          cp -r core ui buildozer.spec build-android/
+          # assets/ solo guarda las fuentes Inter, que no se suben al
+          # repo (binarias): se generan en el paso siguiente.
+
+      # Las fuentes Inter NO están en el repo (el conector de subida
+      # solo admite archivos UTF-8). Se generan aquí igual que en el
+      # equipo de desarrollo: fuente variable de Google Fonts
+      # instanciada en pesos estáticos con fonttools.
+      - name: Generate Inter static fonts
+        shell: bash
+        run: |
+          pip install --quiet fonttools
+          curl -sL -o /tmp/Inter-var.ttf \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf"
+          python -m fontTools.varLib.instancer /tmp/Inter-var.ttf wght=400 opsz=14 \
+            -o build-android/assets/fonts/Inter-Regular.ttf
+          python -m fontTools.varLib.instancer /tmp/Inter-var.ttf wght=500 opsz=14 \
+            -o build-android/assets/fonts/Inter-Medium.ttf
+          python -m fontTools.varLib.instancer /tmp/Inter-var.ttf wght=600 opsz=14 \
+            -o build-android/assets/fonts/Inter-SemiBold.ttf
+          python -m fontTools.varLib.instancer /tmp/Inter-var.ttf wght=700 opsz=14 \
+            -o build-android/assets/fonts/Inter-Bold.ttf
+          ls -la build-android/assets/fonts/
+
+      # p4a v2024.01.21 compila Python 3.11: el Python del host es el mismo.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      # Android Gradle Plugin exige Java 17.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # Lista de paquetes según la documentación de Buildozer para
+      # Ubuntu 24.04 (libtinfo6 en vez de libtinfo5 de 22.04, más
+      # automake, autopoint, gettext). libltdl-dev: la receta libffi
+      # usa el macro LT_SYS_SYMBOL_USCORE de ltdl.m4.
+      - name: Install system dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git zip unzip autoconf automake autopoint gettext libtool libltdl-dev \
+            pkg-config zlib1g-dev libncurses5-dev libncursesw5-dev \
+            libtinfo6 cmake libffi-dev libssl-dev build-essential ccache
+
+      # Cython 0.29.36: requisito de las recetas p4a v2024.01.21
+      # (Kivy 2.3.0, pyjnius).
+      - name: Install buildozer + cython
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install "buildozer==1.5.0" "cython==0.29.36"
+
+      # Caché: solo SDK/NDK (varios GB de descarga). Las recetas p4a
+      # (Python, OpenSSL, SDL2, Kivy) se compilan de nuevo en cada build.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.buildozer
+          key: hua4gmon-nueva-buildozer-v1-${{ hashFiles('build-android/buildozer.spec') }}
+          restore-keys: |
+            hua4gmon-nueva-buildozer-v1-
+
+      # Sin secretos de firma en el repositorio se compila APK debug
+      # solo como artefacto (igual que en el proyecto original: el modo
+      # release exigiría secretos ANDROID_KEYSTORE_*).
+      - name: Build APK
+        shell: bash
+        working-directory: build-android
+        run: |
+          export ANDROID_ACCEPT_SDK_LICENSE=yes
+          # `shell: bash` en GitHub Actions activa pipefail. Cuando
+          # buildozer termina, `yes` recibe EPIPE y devuelve error:
+          # una compilación correcta se marcaría como fallida. Sin
+          # pipefail el estado del paso es el de buildozer (un error
+          # de compilación sigue tumbando el paso).
+          set +o pipefail
+          yes | buildozer -v android debug
+
+      - name: Name, verify and hash APK
+        id: apk
+        shell: bash
+        run: |
+          VER=$(python3 -c "import re;print(re.search(r'__version__ = \"(.*)\"', open('core/__init__.py').read()).group(1))")
+          SRC=$(find build-android/bin -name '*.apk' -print -quit)
+          [ -n "$SRC" ] || { echo "::error::APK no encontrada en build-android/bin"; exit 1; }
+          NAME="Hua4GMon-nueva-v$VER-debug-${GITHUB_SHA::7}.apk"
+          cp "$SRC" "$NAME"
+          sha256sum "$NAME" > "$NAME.sha256"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Hua4GMon-nueva-Android
+          path: |
+            ${{ steps.apk.outputs.name }}
+            ${{ steps.apk.outputs.name }}.sha256
