@@ -15,23 +15,27 @@ from kivy.graphics import Color, Rectangle
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
 
+from core import __version__
 from core.errors import humanize_error
 from ui.common import (
     CrystalButton,
     CrystalTextInput,
+    DemoPill,
     _button,
     _confirm_popup,
+    _fill_viewport,
+    _flex_spacer,
     _info_popup,
     _label,
     _popup,
-    _wrap_label,
     copy_text,
 )
-from ui.theme import BG, CARD, GRAY, GREEN, RED
+from ui.theme import BG, CARD, GRAY, GREEN, RED, WHITE_65
 
 SURVEY_HELP_ES = (
     "Pulsa Inicio, gira la antena despacio, con paradas, y pulsa "
@@ -62,8 +66,7 @@ def _menu_button(title: str, desc: str, danger: bool = False) -> Button:
     btn = CrystalButton(
         text=(f"[size=16][b][color={color}]{title}[/color][/b][/size]\n"
               f"[size=13][color=99a0a5]{desc}[/color][/size]"),
-        markup=True, halign="left", valign="middle", height=64,
-        radius=16)
+        markup=True, halign="left", valign="middle", height=72)
     btn.bind(size=lambda i, v: setattr(
         i, "text_size", (i.width - dp(24), i.height)))
     return btn
@@ -82,15 +85,20 @@ class MenuScreen(Screen):
         self.bind(pos=lambda i, p: setattr(self._bg_rect, "pos", p),
                   size=lambda i, s: setattr(self._bg_rect, "size", s))
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.scroll = scroll
         box = BoxLayout(orientation="vertical", spacing=dp(16),
-                        padding=dp(16), size_hint_y=None)
-        box.bind(minimum_height=box.setter("height"))
+                        padding=(dp(16), dp(16), dp(16), dp(110)),
+                        size_hint_y=None)
+        _fill_viewport(box, scroll)
         scroll.add_widget(box)
         self.add_widget(scroll)
 
         box.add_widget(_label("Menú", size=28, bold=True, height=40))
+
+        # Banner DEMO (oculto salvo modo de prueba).
+        self.demo_pill = DemoPill()
+        box.add_widget(self.demo_pill)
 
         scan = _menu_button("Escáner de observaciones · Beta",
                             "Observa celdas girando la antena")
@@ -111,6 +119,19 @@ class MenuScreen(Screen):
                                   danger=True)
         disconnect.bind(on_release=lambda *_: self._confirm_disconnect())
         box.add_widget(disconnect)
+
+        # Pie de pantalla (anclado abajo en pantallas altas): la
+        # versión real de la app, sin más texto.
+        box.add_widget(_flex_spacer())
+        footer = Label(text=f"Hua4GMon · v{__version__}",
+                       font_size=sp(13), color=WHITE_65,
+                       halign="center", valign="middle",
+                       size_hint_y=None, height=dp(20))
+        footer.bind(width=lambda i, w: setattr(i, "text_size", (w, None)))
+        box.add_widget(footer)
+
+    def set_demo(self, demo: bool) -> None:
+        self.demo_pill.set_visible(demo)
 
     def on_enter(self, *_args) -> None:
         """Al entrar se actualiza el estado del modo demo."""
@@ -146,9 +167,8 @@ class _SurveyPopup:
         content = BoxLayout(orientation="vertical", spacing=dp(8),
                             padding=dp(4))
 
-        content.add_widget(_wrap_label(SURVEY_HELP_ES, size=13,
-                                       color=GRAY))
-
+        # Sin etiqueta de ayuda propia (E1/H-11): la ayuda ya es la
+        # segunda línea del informe y se desbordaba sobre los botones.
         row1 = BoxLayout(orientation="horizontal", spacing=dp(8),
                          size_hint_y=None, height=dp(48))
         self.start_btn = _button("Iniciar", GREEN, height=48)
@@ -200,7 +220,15 @@ class _SurveyPopup:
 
     def _refresh(self) -> None:
         survey = self.app.survey
-        self.report.text = survey.report()
+        text = survey.report()
+        if text != self.report.text:
+            # Solo reasignar si cambió y conservar el scroll (E1):
+            # si no, cada refresco salta la vista a mitad del texto.
+            scroll_y = self.report.scroll_y
+            self.report.text = text
+            self.report.scroll_y = scroll_y
+            Clock.schedule_once(
+                lambda _dt: setattr(self.report, "scroll_y", scroll_y), 0)
         self.start_btn.disabled = survey.running
         self.stop_btn.disabled = not survey.running
         self.search_btn.disabled = not survey.running

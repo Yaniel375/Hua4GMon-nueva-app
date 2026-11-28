@@ -21,6 +21,7 @@ from kivy.uix.scrollview import ScrollView
 
 from core.parsers import format_modulation
 from ui.common import (
+    DemoPill,
     _fmt_num,
     _kv_row,
     _label,
@@ -87,7 +88,7 @@ class InfoScreen(Screen):
         self.bind(pos=lambda i, p: setattr(self._bg_rect, "pos", p),
                   size=lambda i, s: setattr(self._bg_rect, "size", s))
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.scroll = scroll
         box = BoxLayout(orientation="vertical", spacing=dp(16),
                         padding=(dp(16), dp(16), dp(16), dp(110)),
@@ -97,6 +98,10 @@ class InfoScreen(Screen):
         self.add_widget(scroll)
 
         box.add_widget(_label("Información", size=28, bold=True, height=40))
+
+        # Banner DEMO (oculto salvo modo de prueba).
+        self.demo_pill = DemoPill()
+        box.add_widget(self.demo_pill)
 
         for title, rows in (
                 ("Estación", _STATION), ("5G NR", _NR),
@@ -132,7 +137,11 @@ class InfoScreen(Screen):
 
     # ---- estado ----
 
+    def set_demo(self, demo: bool) -> None:
+        self.demo_pill.set_visible(demo)
+
     def reset(self) -> None:
+        self.demo_pill.set_visible(False)
         self._device_info = {}
         self._last_snap = None
         self._cells_signature = None

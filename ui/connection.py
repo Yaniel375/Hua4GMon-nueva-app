@@ -22,6 +22,8 @@ from ui.common import (
     DemoPill,
     TrackedLabel,
     _button,
+    _fill_viewport,
+    _flex_spacer,
     _pill_button,
     _popup,
 )
@@ -139,12 +141,15 @@ class ConnectionScreen(Screen):
         self.bind(pos=lambda i, p: setattr(self._bg_rect, "pos", p),
                   size=lambda i, s: setattr(self._bg_rect, "size", s))
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         box = BoxLayout(orientation="vertical", spacing=dp(16),
                         padding=dp(16), size_hint_y=None)
-        box.bind(minimum_height=box.setter("height"))
+        _fill_viewport(box, scroll)
         scroll.add_widget(box)
         self.add_widget(scroll)
+
+        # En pantallas altas el formulario queda centrado.
+        box.add_widget(_flex_spacer())
 
         self.title_lbl = _label("Hua4GMon", size=28, bold=True, height=40)
         self.subtitle_lbl = _label("", size=14, color=WHITE_65, height=22)
@@ -229,6 +234,7 @@ class ConnectionScreen(Screen):
             texture_size=lambda i, ts: setattr(
                 i, "height", max(dp(48), ts[1] + dp(8))))
         box.add_widget(self.status_lbl)
+        box.add_widget(_flex_spacer())
 
         self.refresh_texts("es")
 
@@ -288,7 +294,7 @@ def build_help_popup() -> Popup:
     """Ventana de ayuda de conexión (texto en español)."""
     content = BoxLayout(orientation="vertical", spacing=dp(10),
                         padding=dp(4))
-    scroll = ScrollView(size_hint=(1, 1))
+    scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
     body = Label(text=HELP_BODY, font_size=sp(14), color=WHITE,
                  halign="left", valign="top", size_hint_y=None)
     body.bind(width=lambda i, w: setattr(i, "text_size", (w, None)))

@@ -23,6 +23,7 @@ from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
 from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
@@ -48,6 +49,7 @@ from ui.theme import (
     Q_EXCELLENT,
     Q_FAIR,
     Q_GOOD,
+    R_FIELD,
     R_SECTION,
     SHEEN,
     SHINE,
@@ -238,6 +240,26 @@ def _wrap_label(text: str = "", size: int = 15, color=WHITE,
     return lbl
 
 
+def _flex_spacer() -> Widget:
+    """Separador flexible: absorbe el espacio extra cuando la caja
+    de contenido es más alta que su contenido (pantallas altas)."""
+    return Widget(size_hint_y=1)
+
+
+def _fill_viewport(box: BoxLayout, scroll: ScrollView) -> None:
+    """La caja de contenido ocupa al menos el alto visible del
+    scroll: en pantallas altas el espacio extra se reparte entre
+    los separadores flexibles y el contenido corto queda centrado
+    en vez de dejar todo el vacío abajo. En pantallas cortas no
+    cambia nada (la caja sigue midiendo su contenido)."""
+    def _fit(*_args) -> None:
+        box.height = max(box.minimum_height, scroll.height)
+
+    box.bind(minimum_height=lambda *_a: _fit())
+    scroll.bind(height=lambda *_a: _fit())
+    _fit()
+
+
 # ---- acabado cristal (compartido por todas las pantallas) ----
 
 def _glass_fill(bg) -> tuple:
@@ -364,7 +386,7 @@ class CrystalCard(BoxLayout, CrystalMixin):
     translúcido, esquinas redondeadas, borde fino claro, reflejo
     superior y brillo sutil arriba."""
 
-    def __init__(self, padding: int = 8, radius: int = 16,
+    def __init__(self, padding: int = 8, radius: int = R_SECTION,
                  fill=GLASS, **kwargs) -> None:
         super().__init__(**kwargs)
         self.orientation = "vertical"
@@ -383,7 +405,8 @@ class CrystalButton(Button, CrystalMixin):
     """
 
     def __init__(self, text: str = "", bg=None, height: int = 48,
-                 font_size: int = 15, radius: int = 12, **kwargs) -> None:
+                 font_size: int = 15, radius: int | None = None,
+                 **kwargs) -> None:
         super().__init__(text=text, font_size=sp(font_size), bold=True,
                          size_hint_y=None, height=dp(height),
                          background_normal="", background_down="",
@@ -392,6 +415,10 @@ class CrystalButton(Button, CrystalMixin):
                          background_color=(0, 0, 0, 0), color=WHITE,
                          **kwargs)
         self._base_fill = _glass_fill(bg)
+        # Sin radio explícito el botón es píldora (alto / 2): todos
+        # los botones comparten el mismo acabado redondeado.
+        if radius is None:
+            radius = height // 2
         self._init_crystal(radius=radius, fill=self._base_fill)
         self.set_crystal_border(_border_for(self._base_fill))
         self.bind(state=self._refresh_crystal,
@@ -435,7 +462,7 @@ class CrystalTextInput(TextInput, CrystalMixin):
         else:
             super().__init__(multiline=multiline, size_hint_y=None,
                              height=dp(height), **kwargs)
-        self._init_crystal(radius=12)
+        self._init_crystal(radius=R_FIELD)
         # El cristal se añade al final de canvas.before: el último
         # Color propio de TextInput (el del texto) queda tapado por el
         # brillo y el cursor queda tapado por el fondo. Se reponen
@@ -487,7 +514,7 @@ class CrystalSpinner(Spinner, CrystalMixin):
                          background_disabled_down="",
                          background_color=(0, 0, 0, 0),
                          size_hint_y=None, height=dp(height), **kwargs)
-        self._init_crystal(radius=12)
+        self._init_crystal(radius=R_FIELD)
 
 
 class _Chip(Label, CrystalMixin):
@@ -609,7 +636,10 @@ class _Bar(Widget):
 
 
 def _button(text: str, bg=CARD, height: int = 48,
-            radius: int = 12) -> Button:
+            radius: int | None = None) -> Button:
+    # Sin radio explícito el botón es píldora (alto / 2).
+    if radius is None:
+        radius = height // 2
     return CrystalButton(text=text, bg=bg, height=height, radius=radius)
 
 
@@ -620,23 +650,28 @@ def _pill_button(text: str, bg=CARD, height: int = 52) -> Button:
 
 
 def _solid_card(padding: int = 12, radius: int = R_SECTION) -> BoxLayout:
-    """Caja con fondo cristal del tema (radio de sección, 28 dp)."""
+    """Caja con fondo cristal del tema (radio único de tarjeta, 32 dp)."""
     card = CrystalCard(padding=padding, radius=radius)
     card.size_hint_y = None
     return card
 
 
-def _section_card(title: str, title_color=WHITE) -> tuple[BoxLayout, BoxLayout]:
-    """Tarjeta con título. Devuelve (tarjeta, caja de contenido)."""
+def _section_card(title: str) -> tuple[BoxLayout, BoxLayout]:
+    """Sección con título en lavanda, mayúsculas, fuera de la tarjeta
+    (mismo patrón que Inicio, M8). Devuelve (envoltorio, caja de contenido)."""
+    wrap = BoxLayout(orientation="vertical", spacing=dp(8),
+                     size_hint_y=None)
+    wrap.bind(minimum_height=wrap.setter("height"))
+    wrap.add_widget(_label(title.upper(), size=12, bold=True,
+                           color=LAVENDER, height=16, tracking=True))
     card = _solid_card()
-    card.add_widget(_label(title, size=15, bold=True, color=title_color,
-                           height=24))
     body = BoxLayout(orientation="vertical", spacing=dp(2),
                      size_hint_y=None)
     body.bind(minimum_height=body.setter("height"))
     card.add_widget(body)
     card.bind(minimum_height=card.setter("height"))
-    return card, body
+    wrap.add_widget(card)
+    return wrap, body
 
 
 def _kv_row(label_text: str) -> tuple[BoxLayout, Label]:
@@ -666,13 +701,13 @@ def _popup(title: str, content, height_hint: float = 0.85) -> Popup:
     with popup.canvas:
         Color(1, 1, 1, 0.09)
         bg = RoundedRectangle(pos=popup.pos, size=popup.size,
-                              radius=[dp(16)], texture=glass_texture())
+                              radius=[dp(24)], texture=glass_texture())
         Color(*SHEEN)
         sheen = RoundedRectangle(pos=popup.pos, size=popup.size,
-                                 radius=[dp(16)])
+                                 radius=[dp(24)])
         Color(*BORDER_LIGHT)
         border = Line(rounded_rectangle=(popup.x, popup.y, popup.width,
-                                         popup.height, dp(16)), width=1)
+                                         popup.height, dp(24)), width=1)
 
     def _update(_inst, _value) -> None:
         sheen_h = min(dp(40), popup.height * 0.45)
@@ -680,9 +715,9 @@ def _popup(title: str, content, height_hint: float = 0.85) -> Popup:
         bg.size = popup.size
         sheen.pos = (popup.x, popup.top - sheen_h)
         sheen.size = (popup.width, sheen_h)
-        sheen.radius = [min(dp(16), sheen_h / 2)]
+        sheen.radius = [min(dp(24), sheen_h / 2)]
         border.rounded_rectangle = (popup.x, popup.y, popup.width,
-                                    popup.height, dp(16))
+                                    popup.height, dp(24))
 
     popup.bind(pos=_update, size=_update)
     return popup
@@ -712,7 +747,7 @@ def _info_popup(title: str, message: str) -> Popup:
     from kivy.uix.scrollview import ScrollView
     content = BoxLayout(orientation="vertical", spacing=dp(10),
                         padding=dp(4))
-    scroll = ScrollView(size_hint=(1, 1))
+    scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
     body = _wrap_label(message, size=15)
     scroll.add_widget(body)
     content.add_widget(scroll)

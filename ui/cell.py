@@ -24,6 +24,9 @@ from kivy.uix.scrollview import ScrollView
 
 from ui.common import (
     CrystalTextInput,
+    DemoPill,
+    _fill_viewport,
+    _flex_spacer,
     _kv_row,
     _label,
     _pill_button,
@@ -53,22 +56,38 @@ class CellScreen(Screen):
         self.bind(pos=lambda i, p: setattr(self._bg_rect, "pos", p),
                   size=lambda i, s: setattr(self._bg_rect, "size", s))
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.scroll = scroll
         box = BoxLayout(orientation="vertical", spacing=dp(16),
                         padding=(dp(16), dp(16), dp(16), dp(110)),
                         size_hint_y=None)
-        box.bind(minimum_height=box.setter("height"))
+        _fill_viewport(box, scroll)
         scroll.add_widget(box)
         self.add_widget(scroll)
 
+        # Cabecera en una fila (M2): así los botones de abajo caben en reposo.
+        head = BoxLayout(orientation="horizontal", spacing=dp(8),
+                         size_hint_y=None, height=dp(44))
         back = _pill_button("Atrás", height=44)
         back.size_hint_x = None
         back.width = dp(120)
         back.bind(on_release=lambda *_: self.app.go("inicio"))
-        box.add_widget(back)
+        head.add_widget(back)
+        title_box = BoxLayout(orientation="vertical", spacing=dp(2))
+        title_box.add_widget(_label("Celda", size=26, bold=True,
+                                    height=26))
+        title_box.add_widget(_label("Validación local · sin bloqueo",
+                                    size=13, color=WHITE_65, height=16))
+        head.add_widget(title_box)
+        box.add_widget(head)
 
-        box.add_widget(_label("Celda", size=28, bold=True, height=40))
+        # Banner DEMO (oculto salvo modo de prueba).
+        self.demo_pill = DemoPill()
+        box.add_widget(self.demo_pill)
+
+        # En pantallas altas el contenido queda centrado: el espacio
+        # extra se reparte entre los dos separadores flexibles.
+        box.add_widget(_flex_spacer())
 
         # Celda actual (datos reales del último snapshot).
         card, body = _section_card("Celda actual")
@@ -81,19 +100,29 @@ class CellScreen(Screen):
             self._values[key] = value
         box.add_widget(card)
 
-        # Fijación: campos con validación (no se aplica al router).
-        card, body = _section_card("Fijar celda")
-        body.add_widget(_label("PCI", size=13, color=GRAY, height=20,
-                               tracking=True))
+        # Validación: campos con validación (no se aplica al router).
+        # El aviso va justo bajo el título (M7) y los campos van en
+        # dos columnas para que los botones quepan en reposo (M2).
+        card, body = _section_card("Validar celda")
+        body.add_widget(_wrap_label(CELL_NOTE, size=13, color=WHITE_65))
+        cols = BoxLayout(orientation="horizontal", spacing=dp(8),
+                         size_hint_y=None, height=dp(72))
+        pci_col = BoxLayout(orientation="vertical", spacing=dp(4))
+        pci_col.add_widget(_label("PCI", size=13, color=GRAY, height=20,
+                                  tracking=True))
         self.pci_input = CrystalTextInput(text="", hint_text="0 – 503",
                                           input_filter="int")
-        body.add_widget(self.pci_input)
-        body.add_widget(_label("EARFCN", size=13, color=GRAY, height=20,
-                               tracking=True))
+        pci_col.add_widget(self.pci_input)
+        cols.add_widget(pci_col)
+        ear_col = BoxLayout(orientation="vertical", spacing=dp(4))
+        ear_col.add_widget(_label("EARFCN", size=13, color=GRAY, height=20,
+                                  tracking=True))
         self.earfcn_input = CrystalTextInput(text="",
                                              hint_text="0 – 262143",
                                              input_filter="int")
-        body.add_widget(self.earfcn_input)
+        ear_col.add_widget(self.earfcn_input)
+        cols.add_widget(ear_col)
+        body.add_widget(cols)
         self.error_lbl = _label("", size=13, color=RED, height=20)
         body.add_widget(self.error_lbl)
 
@@ -107,8 +136,7 @@ class CellScreen(Screen):
         row.add_widget(reset)
         body.add_widget(row)
         box.add_widget(card)
-
-        box.add_widget(_wrap_label(CELL_NOTE, size=13, color=WHITE_65))
+        box.add_widget(_flex_spacer())
         self.reset()
 
     def scroll_to_bottom(self) -> None:
@@ -117,7 +145,11 @@ class CellScreen(Screen):
 
     # ---- estado ----
 
+    def set_demo(self, demo: bool) -> None:
+        self.demo_pill.set_visible(demo)
+
     def reset(self) -> None:
+        self.demo_pill.set_visible(False)
         self._last_pci = None
         self._last_earfcn = None
         for value in self._values.values():

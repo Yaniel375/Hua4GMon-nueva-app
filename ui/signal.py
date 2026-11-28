@@ -40,6 +40,7 @@ from ui.common import (
     DemoPill,
     _Bar,
     _Chip,
+    _fmt_num,
     _label,
     _pill_button,
     _solid_card,
@@ -87,12 +88,6 @@ PARAM_UNIT = {"sinr": "dB", "rsrp": "dBm", "rsrq": "dB", "rssi": "dBm",
               "band": ""}
 RAT_ES = {"lte": "4G LTE", "nr_nsa": "5G NSA", "nr_sa": "5G SA"}
 HISTORY_MAX = 120
-
-
-def _fmt(value, decimals: int = 0) -> str:
-    if value is None:
-        return "—"
-    return f"{value:.{decimals}f}"
 
 
 class _TechPill(Label, CrystalMixin):
@@ -220,7 +215,7 @@ class SignalScreen(Screen):
                                  texture=radial_texture())
         self.bind(pos=self._update_bg, size=self._update_bg)
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.scroll = scroll
         box = BoxLayout(orientation="vertical", spacing=dp(SPACE_S),
                         padding=(dp(SPACE_S), dp(SPACE_S), dp(SPACE_S),
@@ -602,7 +597,7 @@ class SignalScreen(Screen):
         color_rgba = quality_rgba(color)
         label = STATUS_ES.get(text, text)
         card = self._cards[key]
-        card["value"].text = _fmt(value, 1 if key == "rsrq" else 0)
+        card["value"].text = _fmt_num(value, 1 if key == "rsrq" else 0)
         if value is not None:
             card["value"].color = color_rgba
         else:
@@ -662,7 +657,7 @@ class SignalScreen(Screen):
         self.graph.draw(self._viewport, line_color)
         if peak is not None:
             self.graph_peak.text = (
-                f"• máx {_fmt(peak, 1)} {PARAM_UNIT[self._param]}")
+                f"• máx {_fmt_num(peak, 1)} {PARAM_UNIT[self._param]}")
         else:
             self.graph_peak.text = ""
         lo, hi = self._viewport.y_range()

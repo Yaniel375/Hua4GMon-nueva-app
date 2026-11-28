@@ -29,7 +29,8 @@ CSV_FIELDS: tuple[str, ...] = (
 
 # Части имён ключей (без учёта регистра), значения которых маскируются.
 # Идентификаторы: последние 4 символа остаются — чтобы различать устройства.
-ID_KEY_PARTS: tuple[str, ...] = ('imei', 'imsi', 'iccid', 'msisdn', 'serialnumber')
+ID_KEY_PARTS: tuple[str, ...] = ('imei', 'imsi', 'iccid', 'msisdn', 'phone',
+                               'serialnumber')
 # Сетевые адреса — полностью: по MAC Wi-Fi (BSSID) общедоступные базы
 # находят место установки, по IP и DNS — провайдера и район.
 ADDRESS_KEY_PARTS: tuple[str, ...] = ('mac', 'dns', 'ipaddr', 'ipv4', 'ipv6address',

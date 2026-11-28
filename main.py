@@ -23,10 +23,12 @@ from __future__ import annotations
 import importlib
 import importlib.abc
 import importlib.util
+import logging
 import os
 import sys
 import threading
 import time
+from functools import partial
 
 # --- Compatibilidad crypto en Android (ANTES del primer uso de huawei_lte_api) ---
 # huawei-lte-api exige pycryptodomex (espacio de nombres Cryptodome), pero
@@ -64,13 +66,21 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.graphics import Color, Ellipse, Line
-from kivy.metrics import dp, sp
+from kivy.metrics import Metrics, dp, sp
+from kivy.storage.jsonstore import JsonStore
 from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.screenmanager import ScreenManager
 from kivy.uix.widget import Widget
+from kivy.utils import platform
+
+# Escala global de la interfaz (0.9×): todo el diseño usa dp/sp, así
+# que bajar la densidad reduce todo de forma uniforme y legible, sin
+# tocar ningún tamaño a mano. Subir o bajar UI_SCALE ajusta el tamaño.
+UI_SCALE = 0.9
+Metrics.density = Metrics.density * UI_SCALE
 
 from core.constants import DISCOVERY_CANDIDATES
 from core.demo import DemoModem, demo_factory
@@ -78,7 +88,12 @@ from core.discovery import discover_router
 from core.errors import humanize_error
 from core.i18n import LANGUAGES, set_language
 from core.parsers import is_valid_ip
-from core.router import RouterSession, SessionWorker, configure_library_logging
+from core.router import (
+    RouterSession,
+    SessionWorker,
+    configure_library_logging,
+    huawei_client_factory,
+)
 from core.scanner import Survey
 from core.state import SignalState
 from ui.bands import BandsScreen
@@ -94,7 +109,70 @@ from ui.signal import SignalScreen
 from ui.theme import AMBER, BG, GREEN, MINT, MINT_ACTIVE, MINT_BORDER, RED, WHITE_65
 
 # Ventana con proporción de teléfono para las capturas de verificación.
-Window.size = (360, 640)
+# HUA_WINDOW=<ancho>x<alto> permite probar otro tamaño en píxeles
+# (p. ej. 370x783 ≈ el espacio en dp del S21+, 411x870 dp, con la
+# densidad de escritorio): en Android esta línea no tiene efecto.
+_size = os.environ.get("HUA_WINDOW", "360x640")
+try:
+    _w, _h = (int(v) for v in _size.lower().split("x"))
+    Window.size = (_w, _h)
+except ValueError:
+    Window.size = (360, 640)
+
+logger = logging.getLogger(__name__)
+
+
+def set_keep_screen_on(on: bool) -> None:
+    """Mantiene la pantalla encendida mientras hay monitoreo (F3).
+
+    Usa FLAG_KEEP_SCREEN_ON: no necesita permiso WAKE_LOCK y el
+    sistema lo quita solo cuando la app pasa a segundo plano.
+    Recuperado de android_main.py del proyecto original.
+    """
+    if platform != "android":
+        return
+    try:
+        from android.runnable import run_on_ui_thread
+        from jnius import autoclass
+    except ImportError:
+        logger.warning("pyjnius/android no disponibles: keep-screen-on omitido")
+        return
+
+    @run_on_ui_thread
+    def apply() -> None:
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        flag = autoclass("android.view.WindowManager$LayoutParams").FLAG_KEEP_SCREEN_ON
+        window = activity.getWindow()
+        if on:
+            window.addFlags(flag)
+        else:
+            window.clearFlags(flag)
+
+    apply()
+
+
+def _android_socket_binder():
+    """Binder de sockets a la Wi-Fi del router (H-31) o None.
+
+    Solo en Android: amarra cada socket a la red Wi-Fi que contiene
+    la IP del router, para que Android no enrute por los datos
+    móviles cuando esa Wi-Fi no tiene internet. Si el amarre falla,
+    se sigue sin amarrar (comportamiento actual) y se registra.
+    """
+    if platform != "android":
+        return None
+    try:
+        from core.local_transport import bind_android_socket
+    except ImportError:
+        return None
+
+    def _bind(sock, host):
+        try:
+            bind_android_socket(sock, host)
+        except Exception as exc:  # noqa: BLE001 - degradación segura
+            logger.warning("bind al Wi-Fi del router falló (%s); sigo sin amarrar", exc)
+
+    return _bind
 
 
 class _NavIcon(Widget):
@@ -260,6 +338,19 @@ class Hua4GMonNuevaApp(App):
     def build(self):
         configure_library_logging()
         Window.clearcolor = BG
+        # Ajustes guardados (F1): idioma y última IP sobreviven al cierre.
+        try:
+            self._settings = JsonStore(os.path.join(
+                self.user_data_dir, "settings.json"))
+        except Exception:  # noqa: BLE001 - sin ajustes no se cae la app
+            self._settings = None
+        saved_lang = self._settings_get("language", "code")
+        if saved_lang:
+            try:
+                set_language(saved_lang)
+            except Exception as exc:  # noqa: BLE001 - idioma guardado inválido
+                logger.debug("idioma guardado inválido %r: %s", saved_lang, exc)
+        self._settings_put("theme", name="negro cristalino")
         self._worker: SessionWorker | None = None
         self._demo_modem: DemoModem | None = None
         self._connected_name = ""
@@ -276,6 +367,9 @@ class Hua4GMonNuevaApp(App):
         self.sm = ScreenManager()
         self.conn_screen = ConnectionScreen(self, name="conexion")
         self.sm.add_widget(self.conn_screen)
+        saved_ip = self._settings_get("last_ip", "ip")
+        if saved_ip:
+            self.conn_screen.ip_input.text = saved_ip
         self.home_screen = HomeScreen(self, name="inicio")
         self.sm.add_widget(self.home_screen)
         self.signal_screen = SignalScreen(self, name="senal")
@@ -310,7 +404,51 @@ class Hua4GMonNuevaApp(App):
         self._blur_event = None
         Window.bind(size=self._schedule_blur_update)
         Clock.schedule_once(lambda _dt: self._update_blur(), 0.5)
+        # Tecla atrás de Android (F4) y verificación de cifrado (H-26).
+        Window.bind(on_keyboard=self._on_keyboard)
+        try:
+            importlib.import_module("Cryptodome.Cipher.AES")
+            self._crypto_ok = True
+        except Exception:  # noqa: BLE001 - cualquier fallo es «sin cifrado»
+            self._crypto_ok = False
         return root
+
+    def _settings_get(self, key: str, field: str):
+        """Lee un campo de los ajustes guardados (None si no existe)."""
+        store = getattr(self, "_settings", None)
+        if store is None:
+            return None
+        try:
+            if store.exists(key):
+                return store.get(key).get(field)
+        except Exception:  # noqa: BLE001 - ajustes corruptos, se ignora
+            return None
+        return None
+
+    def _settings_put(self, key: str, **values) -> None:
+        """Guarda ajustes (sin efecto si no hay almacén disponible)."""
+        store = getattr(self, "_settings", None)
+        if store is None:
+            return
+        try:
+            store.put(key, **values)
+        except Exception as exc:  # noqa: BLE001 - no se pudo guardar
+            logger.debug("no se pudo guardar %s: %s", key, exc)
+
+    def _on_keyboard(self, _window, key, _scancode, _codepoint, _modifiers) -> bool:
+        """Botón de atrás de Android (F4): vuelve, no cierra de golpe."""
+        if key != 27:
+            return False
+        popup = self._survey_popup
+        if popup is not None and getattr(popup, "_is_open", False):
+            popup.dismiss()
+            return True
+        current = self.sm.current
+        if current in ("bandas", "celda", "senal", "info", "red", "menu"):
+            self.go("inicio")
+            return True
+        # En Inicio y Conexión: comportamiento por defecto (salir).
+        return False
 
     def _update_blur(self, *_args) -> None:
         update_backdrop_blur(self.sm.current_screen)
@@ -428,7 +566,8 @@ class Hua4GMonNuevaApp(App):
             candidates = [ip_text] if ip_text else []
             candidates += [c for c in DISCOVERY_CANDIDATES
                            if c != ip_text]
-            found = discover_router(candidates)
+            found = discover_router(candidates,
+                                    socket_binder=_android_socket_binder())
             Clock.schedule_once(lambda _dt: self._ui_found(found))
         threading.Thread(target=_run, daemon=True).start()
 
@@ -447,7 +586,17 @@ class Hua4GMonNuevaApp(App):
             self.conn_screen.set_status(
                 f"IP no válida: {ip}\nEjemplo: 192.168.8.1", RED)
             return
-        self._start_session(RouterSession(ip, password), demo=False)
+        if not getattr(self, "_crypto_ok", True):
+            self.conn_screen.set_status(
+                "No se pudo cargar el cifrado (Crypto). "
+                "Reinstala la app.", RED)
+            return
+        binder = _android_socket_binder()
+        factory = None
+        if binder is not None:
+            factory = partial(huawei_client_factory, socket_binder=binder)
+        self._start_session(RouterSession(ip, password, factory=factory),
+                            demo=False)
 
     def on_start_demo(self) -> None:
         self._demo_modem = DemoModem()
@@ -469,7 +618,11 @@ class Hua4GMonNuevaApp(App):
         self.network_screen.reset()
         self.bands_screen.reset()
         self.cell_screen.reset()
-        self.signal_screen.set_demo(demo)
+        for screen in (self.signal_screen, self.home_screen,
+                       self.info_screen, self.network_screen,
+                       self.menu_screen, self.bands_screen,
+                       self.cell_screen):
+            screen.set_demo(demo)
         self.conn_screen.set_connecting(True)
         self.conn_screen.show_demo(demo)
         self.conn_screen.set_status(
@@ -486,6 +639,7 @@ class Hua4GMonNuevaApp(App):
         worker.start()
 
     def on_disconnect(self) -> None:
+        set_keep_screen_on(False)
         self.survey.stop()
         session = self.session
         if session is not None:
@@ -501,6 +655,7 @@ class Hua4GMonNuevaApp(App):
         code = {v: k for k, v in LANGUAGES.items()}.get(name)
         if code:
             set_language(code)
+            self._settings_put("language", code=code)
             self.conn_screen.refresh_texts(code)
 
     def show_help(self) -> None:
@@ -524,6 +679,10 @@ class Hua4GMonNuevaApp(App):
         if self._demo_modem is not None:
             label += " · DEMO"
         self.conn_screen.set_status(label, GREEN)
+        set_keep_screen_on(True)
+        session = self.session
+        if session is not None and self._demo_modem is None:
+            self._settings_put("last_ip", ip=session.ip)
         self.go("inicio")
 
     def _ui_snapshot(self, snap) -> None:
@@ -531,14 +690,17 @@ class Hua4GMonNuevaApp(App):
         # Estado acumulado de la sesión y escáner (solo hilo principal).
         self.state.ingest(snap, time.monotonic())
         self.survey.observe(snap)
+        # Sin registro, las pantallas reciben la vista de display (H-08):
+        # métricas en None («—») en vez de valores sin confirmar.
+        shown = snap if snap.registered else snap.display()
         self.signal_screen.update_snapshot(
-            snap, demo=self._demo_modem is not None)
-        self.home_screen.update_snapshot(snap)
-        self.info_screen.update_snapshot(snap, self.state,
+            shown, demo=self._demo_modem is not None)
+        self.home_screen.update_snapshot(shown)
+        self.info_screen.update_snapshot(shown, self.state,
                                          self.device_info)
-        self.network_screen.update_snapshot(snap, self.state)
-        self.bands_screen.update_snapshot(snap, self.state)
-        self.cell_screen.update_snapshot(snap)
+        self.network_screen.update_snapshot(shown, self.state)
+        self.bands_screen.update_snapshot(shown, self.state)
+        self.cell_screen.update_snapshot(shown)
         if self._got_snapshot:
             return
         self._got_snapshot = True
@@ -559,6 +721,7 @@ class Hua4GMonNuevaApp(App):
 
     def _ui_fatal(self, exc: BaseException) -> None:
         self._worker = None
+        set_keep_screen_on(False)
         self.conn_screen.set_connecting(False)
         self.conn_screen.set_connected(False)
         self.conn_screen.show_demo(False)
@@ -574,7 +737,21 @@ class Hua4GMonNuevaApp(App):
             worker.stop()
 
     def on_stop(self) -> None:
+        set_keep_screen_on(False)
         self._stop_worker()
+
+    def on_pause(self) -> bool:
+        """Al pasar a segundo plano: pausar el sondeo sin cerrar (H-27)."""
+        worker = self._worker
+        if worker is not None:
+            worker.pause()
+        return True
+
+    def on_resume(self) -> None:
+        """Al volver a primer plano: reanudar el sondeo."""
+        worker = self._worker
+        if worker is not None:
+            worker.resume()
 
 
 if __name__ == "__main__":

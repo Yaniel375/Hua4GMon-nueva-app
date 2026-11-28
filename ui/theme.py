@@ -64,12 +64,14 @@ BORDER_LIGHT = GLASS_BORDER
 SHINE = GLASS_SHINE
 SHEEN = GLASS_SHEEN
 
-# Radios (dp).
+# Radios (dp): un solo radio para todas las tarjetas (32) y uno
+# para los campos de texto (16); botones y chips son píldora
+# (radio = alto / 2).
 R_HERO = 32
-R_SECTION = 28
-R_MINI = 24
+R_SECTION = 32
+R_MINI = 32
 R_PILL = 26
-R_FIELD = 12
+R_FIELD = 16
 
 # Desenfoque real del fondo (backdrop blur, ui/blur.py) y
 # espaciado de letra (ui/common.py: TrackedLabel, hair space).

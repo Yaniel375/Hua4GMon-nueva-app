@@ -14,7 +14,7 @@ from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
 
 from ui.bandlock import BandLockPanel
-from ui.common import _label, _pill_button
+from ui.common import DemoPill, _label, _pill_button
 from ui.theme import BG
 
 
@@ -31,7 +31,7 @@ class BandsScreen(Screen):
         self.bind(pos=lambda i, p: setattr(self._bg_rect, "pos", p),
                   size=lambda i, s: setattr(self._bg_rect, "size", s))
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.scroll = scroll
         box = BoxLayout(orientation="vertical", spacing=dp(16),
                         padding=(dp(16), dp(16), dp(16), dp(110)),
@@ -48,6 +48,10 @@ class BandsScreen(Screen):
 
         box.add_widget(_label("Bandas", size=28, bold=True, height=40))
 
+        # Banner DEMO (oculto salvo modo de prueba).
+        self.demo_pill = DemoPill()
+        box.add_widget(self.demo_pill)
+
         self.panel = BandLockPanel(app)
         box.add_widget(self.panel)
         self.reset()
@@ -60,7 +64,11 @@ class BandsScreen(Screen):
         """Al entrar se lee la configuración del router."""
         self.panel.refresh_config()
 
+    def set_demo(self, demo: bool) -> None:
+        self.demo_pill.set_visible(demo)
+
     def reset(self) -> None:
+        self.demo_pill.set_visible(False)
         self.panel.reset()
 
     def update_snapshot(self, snap, state) -> None:

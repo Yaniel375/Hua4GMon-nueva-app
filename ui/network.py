@@ -19,9 +19,11 @@ from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
 
 from core.errors import humanize_error
+from core.export import mask_sensitive
 from core.whitelist import run_whitelist_check
 from ui.bandlock import BandLockPanel
 from ui.common import (
+    DemoPill,
     _button,
     _confirm_popup,
     _info_popup,
@@ -51,7 +53,7 @@ class NetworkScreen(Screen):
         self.bind(pos=lambda i, p: setattr(self._bg_rect, "pos", p),
                   size=lambda i, s: setattr(self._bg_rect, "size", s))
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.scroll = scroll
         box = BoxLayout(orientation="vertical", spacing=dp(16),
                         padding=(dp(16), dp(16), dp(16), dp(110)),
@@ -62,12 +64,17 @@ class NetworkScreen(Screen):
 
         box.add_widget(_label("Red", size=28, bold=True, height=40))
 
+        # Banner DEMO (oculto salvo modo de prueba).
+        self.demo_pill = DemoPill()
+        box.add_widget(self.demo_pill)
+
         self.status_lbl = _wrap_label("Sin datos", size=13, color=GRAY)
         box.add_widget(self.status_lbl)
 
         # ---- Bloqueo de bandas (panel compartido con Bandas) ----
+        # Se construye aquí pero se añade después de la antena (M3):
+        # la fila de antena debe verse entera en reposo.
         self.band_panel = BandLockPanel(app, on_config=self._on_band_config)
-        box.add_widget(self.band_panel)
 
         # ---- Antena ----
         card, body = _section_card("Antena")
@@ -85,6 +92,9 @@ class NetworkScreen(Screen):
             ant_row.add_widget(btn)
         body.add_widget(ant_row)
         box.add_widget(card)
+
+        # ---- Bloqueo de bandas (después de la antena, M3) ----
+        box.add_widget(self.band_panel)
 
         # ---- Gestión del router ----
         card, body = _section_card("Gestión del router")
@@ -105,7 +115,11 @@ class NetworkScreen(Screen):
 
     # ---- estado ----
 
+    def set_demo(self, demo: bool) -> None:
+        self.demo_pill.set_visible(demo)
+
     def reset(self) -> None:
+        self.demo_pill.set_visible(False)
         self._antenna = None
         self._busy = False
         self.band_panel.reset()
@@ -115,6 +129,8 @@ class NetworkScreen(Screen):
 
     def on_enter(self, *_args) -> None:
         """Al entrar en la pantalla se lee la configuración."""
+        self.status_lbl.text = "Leyendo configuración…"
+        self.status_lbl.color = GRAY
         self.band_panel.refresh_config()
 
     def update_snapshot(self, snap, state) -> None:
@@ -132,6 +148,9 @@ class NetworkScreen(Screen):
                         str(self._antenna))
             self.antenna_status.text = f"Antena actual: {name}"
         self.antenna_status.color = WHITE
+        # La configuración ya se leyó: el estado no es «Sin datos» (M4).
+        self.status_lbl.text = "Configuración leída."
+        self.status_lbl.color = GREEN
 
     def _refresh_antenna_buttons(self) -> None:
         for code, btn in self._antenna_btns.items():
@@ -257,7 +276,9 @@ class NetworkScreen(Screen):
             for name, data in dumps.items():
                 lines.append(f"=== {name} ===")
                 try:
-                    lines.append(json.dumps(data, ensure_ascii=False,
+                    # Sin IMEI/IMSI/ICCID/serie/teléfono en claro (H-07).
+                    lines.append(json.dumps(mask_sensitive(data),
+                                            ensure_ascii=False,
                                             default=str, indent=1)[:4000])
                 except Exception:  # noqa: BLE001 - se usa str() y ya
                     lines.append(str(data)[:4000])

@@ -12,13 +12,18 @@ lectura.
 """
 from __future__ import annotations
 
+from kivy.animation import Animation
+from kivy.graphics import Color, Ellipse, Rectangle, RoundedRectangle
 from kivy.metrics import dp, sp
+from kivy.properties import ListProperty, NumericProperty
+from kivy.uix.anchorlayout import AnchorLayout
+from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.button import Button
-from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
+from kivy.uix.widget import Widget
 
 from core.band_lock import lock_warnings, lockable_bands
+from core.constants import BAND_FREQ_MAP
 from core.errors import humanize_error
 from ui.common import (
     _button,
@@ -28,6 +33,149 @@ from ui.common import (
     _wrap_label,
 )
 from ui.theme import CARD, GRAY, GREEN, RED, WHITE
+
+# Color de la pista del interruptor cuando está apagado (gris iOS).
+_SWITCH_OFF = (0x3A / 255, 0x3A / 255, 0x3C / 255, 1)
+
+# Datos por banda para las filas estilo Apple (frecuencia, EARFCN y
+# ancho máximo, de la referencia del usuario). Para bandas fuera de
+# la tabla solo se muestra la frecuencia del núcleo y «EARFCN —».
+BAND_INFO: dict[int, tuple[str, int, int]] = {
+    1: ("2100 MHz", 500, 20),
+    3: ("1800 MHz", 1300, 20),
+    7: ("2600 MHz", 2850, 20),
+    8: ("900 MHz", 3500, 10),
+    20: ("800 MHz", 6150, 10),
+    28: ("700 MHz", 9210, 10),
+    38: ("2600 MHz", 37750, 20),
+}
+
+
+class _ToggleSwitch(Widget):
+    """Interruptor estilo Apple: pista gris/verde y círculo blanco
+    que se desliza con animación (0,2 s)."""
+
+    _knob_x = NumericProperty(0)
+    _track_color = ListProperty(list(_SWITCH_OFF))
+
+    def __init__(self, active: bool = False, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.size_hint = (None, None)
+        self.size = (dp(51), dp(31))
+        self._active = active
+        with self.canvas:
+            self._track_rgba = Color(*_SWITCH_OFF)
+            self._track = RoundedRectangle(
+                pos=self.pos, size=self.size, radius=[dp(15.5)] * 4)
+            Color(1, 1, 1, 1)
+            self._knob = Ellipse(pos=self.pos, size=(dp(27), dp(27)))
+        self.bind(pos=self._redraw, size=self._redraw,
+                  _knob_x=self._redraw, _track_color=self._redraw)
+        self._apply(active, animate=False)
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def set_active(self, value: bool, animate: bool = True) -> None:
+        if value == self._active:
+            return
+        self._active = value
+        self._apply(value, animate=animate)
+
+    def _apply(self, active: bool, animate: bool) -> None:
+        target_x = dp(22) if active else dp(2)
+        target_color = list(GREEN) if active else list(_SWITCH_OFF)
+        Animation.cancel_all(self, "_knob_x", "_track_color")
+        if animate:
+            Animation(_knob_x=target_x, _track_color=target_color,
+                      duration=0.2, t="out_quad").start(self)
+        else:
+            self._knob_x = target_x
+            self._track_color = target_color
+
+    def _redraw(self, *_args) -> None:
+        self._track.pos = self.pos
+        self._track.size = self.size
+        self._track_rgba.rgba = self._track_color
+        knob = dp(27)
+        self._knob.pos = (self.x + self._knob_x, self.y + dp(2))
+        self._knob.size = (knob, knob)
+
+
+def _divider() -> Widget:
+    """Línea fina entre filas (blanco 8 %, estilo lista de Apple)."""
+    line = Widget(size_hint_y=None, height=dp(1))
+    with line.canvas:
+        Color(1, 1, 1, 0.08)
+        rect = Rectangle(pos=line.pos, size=line.size)
+    line.bind(pos=lambda i, p: setattr(rect, "pos", p),
+              size=lambda i, s: setattr(rect, "size", s))
+    return line
+
+
+class _BandRow(ButtonBehavior, BoxLayout):
+    """Fila de banda estilo Apple: nombre, EARFCN y ancho, interruptor.
+
+    Tocar en cualquier parte de la fila cambia la selección y el
+    interruptor se desliza con animación."""
+
+    _highlight = NumericProperty(0)
+
+    def __init__(self, band: int, selected: bool, on_toggle,
+                 **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.orientation = "horizontal"
+        self.spacing = dp(12)
+        self.padding = (dp(4), 0)
+        self.size_hint_y = None
+        self.height = dp(64)
+        self.band = band
+        self._on_toggle = on_toggle
+        with self.canvas.before:
+            self._hl_color = Color(1, 1, 1, 0)
+            self._hl_rect = RoundedRectangle(
+                pos=self.pos, size=self.size, radius=[dp(12)] * 4)
+        self.bind(pos=self._redraw_hl, size=self._redraw_hl,
+                  _highlight=self._redraw_hl)
+        info = BAND_INFO.get(band)
+        if info is not None:
+            freq, earfcn, bw = info
+            title = f"B{band} · {freq}"
+            sub = f"EARFCN {earfcn} · hasta {bw} MHz"
+        else:
+            freq = BAND_FREQ_MAP.get(band)
+            title = f"B{band}" + (f" · {freq} MHz"
+                                  if freq and freq.isdigit() else "")
+            sub = "EARFCN —"
+        text_wrap = AnchorLayout(anchor_x="left", anchor_y="center")
+        text_col = BoxLayout(orientation="vertical", spacing=dp(2),
+                             size_hint=(1, None), height=dp(46))
+        text_col.add_widget(_label(title, size=18, bold=True, height=24))
+        text_col.add_widget(_label(sub, size=14, color=GRAY, height=20))
+        text_wrap.add_widget(text_col)
+        self.add_widget(text_wrap)
+        switch_wrap = AnchorLayout(size_hint_x=None, width=dp(51),
+                                   anchor_x="center", anchor_y="center")
+        self.switch = _ToggleSwitch(active=selected)
+        switch_wrap.add_widget(self.switch)
+        self.add_widget(switch_wrap)
+
+    def _redraw_hl(self, *_args) -> None:
+        self._hl_rect.pos = self.pos
+        self._hl_rect.size = self.size
+        self._hl_color.a = self._highlight
+
+    def on_state(self, _inst, value) -> None:
+        Animation.cancel_all(self, "_highlight")
+        target = 0.08 if value == "down" else 0
+        Animation(_highlight=target, duration=0.15).start(self)
+
+    def on_release(self, *_args) -> None:
+        self._on_toggle(self.band)
+
+    def set_selected(self, value: bool) -> None:
+        self.switch.set_active(value, animate=True)
 
 
 class BandLockPanel(BoxLayout):
@@ -53,9 +201,10 @@ class BandLockPanel(BoxLayout):
         self.lock_status = _label("Bandas actuales: sin datos", size=14,
                                   color=GRAY, height=22)
         body.add_widget(self.lock_status)
-        self.band_grid = GridLayout(cols=4, spacing=dp(6),
-                                    size_hint_y=None, height=dp(48))
-        body.add_widget(self.band_grid)
+        self.band_list = BoxLayout(orientation="vertical", spacing=0,
+                                   size_hint_y=None)
+        self.band_list.bind(minimum_height=self.band_list.setter("height"))
+        body.add_widget(self.band_list)
         self.counter_lbl = _label("Ninguna banda elegida", size=13,
                                   color=GRAY, height=20)
         body.add_widget(self.counter_lbl)
@@ -102,7 +251,7 @@ class BandLockPanel(BoxLayout):
         self._selected = set()
         self._locked = None
         self._busy = False
-        self._refresh_band_grid()
+        self._refresh_band_list()
         self.lock_status.text = "Bandas actuales: sin datos"
         self.counter_lbl.text = "Ninguna banda elegida"
         self.status_lbl.text = "Sin datos"
@@ -141,7 +290,7 @@ class BandLockPanel(BoxLayout):
             self._selected = set(self._locked)
         else:
             self._selected = set()
-        self._refresh_band_grid()
+        self._refresh_band_list()
         if self._locked is None:
             self.lock_status.text = "Bandas actuales: sin datos"
         elif not self._locked:
@@ -151,34 +300,30 @@ class BandLockPanel(BoxLayout):
                 "Bandas actuales: "
                 + "+".join(f"B{b}" for b in self._locked))
         self.lock_status.color = WHITE
-        self.band_hint.text = "Toca las bandas para elegirlas y pulsa Aplicar."
+        self.band_hint.text = ("Toca el interruptor de cada banda "
+                               "y pulsa Aplicar.")
         self.status_lbl.text = "Configuración actualizada."
         self.status_lbl.color = GREEN
         if self._on_config_cb is not None:
             self._on_config_cb(config)
 
-    def _refresh_band_grid(self) -> None:
-        grid = self.band_grid
-        grid.clear_widgets()
-        self._band_btns: dict[int, Button] = {}
+    def _refresh_band_list(self) -> None:
+        self.band_list.clear_widgets()
+        self._band_rows: dict[int, _BandRow] = {}
         if not self._bands:
-            grid.height = dp(48)
             hint = Label(text="Sin bandas para mostrar", font_size=sp(14),
                          color=GRAY, halign="center", valign="middle",
                          size_hint_y=None, height=dp(48))
             hint.bind(width=lambda i, w: setattr(i, "text_size", (w, None)))
-            grid.add_widget(hint)
+            self.band_list.add_widget(hint)
         else:
-            rows = (len(self._bands) + 3) // 4
-            grid.height = dp(rows * 48 + (rows - 1) * 6)
-            for band in self._bands:
-                selected = band in self._selected
-                current = self._locked is not None and band in self._locked
-                text = f"B{band}" + (" •" if current else "")
-                btn = _button(text, GREEN if selected else CARD, height=48)
-                btn.bind(on_release=lambda _b, b=band: self._toggle_band(b))
-                self._band_btns[band] = btn
-                grid.add_widget(btn)
+            for index, band in enumerate(self._bands):
+                if index:
+                    self.band_list.add_widget(_divider())
+                row = _BandRow(band, selected=band in self._selected,
+                               on_toggle=self._toggle_band)
+                self._band_rows[band] = row
+                self.band_list.add_widget(row)
         self._refresh_counter()
 
     def _refresh_counter(self) -> None:
@@ -197,10 +342,9 @@ class BandLockPanel(BoxLayout):
             self._selected.discard(band)
         else:
             self._selected.add(band)
-        btn = self._band_btns.get(band)
-        if btn is not None:
-            btn.background_color = (
-                GREEN if band in self._selected else CARD)
+        row = self._band_rows.get(band)
+        if row is not None:
+            row.set_selected(band in self._selected)
         self._refresh_counter()
 
     def _set_busy(self, busy: bool) -> None:

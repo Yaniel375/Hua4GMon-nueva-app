@@ -29,8 +29,12 @@ from kivy.uix.widget import Widget
 from core.signal_analysis import evaluate_signal
 from ui.common import (
     CrystalMixin,
+    DemoPill,
     _Bar,
     _Chip,
+    _fill_viewport,
+    _flex_spacer,
+    _fmt_num,
     _label,
     _pill_button,
     _solid_card,
@@ -183,13 +187,13 @@ class HomeScreen(Screen):
                                  texture=radial_texture())
         self.bind(pos=self._update_bg, size=self._update_bg)
 
-        scroll = ScrollView(size_hint=(1, 1))
+        scroll = ScrollView(size_hint=(1, 1), do_scroll_x=False)
         self.scroll = scroll
         box = BoxLayout(orientation="vertical", spacing=dp(SPACE_S),
                         padding=(dp(SPACE_S), dp(SPACE_S), dp(SPACE_S),
                                  dp(110)),
                         size_hint_y=None)
-        box.bind(minimum_height=box.setter("height"))
+        _fill_viewport(box, scroll)
         scroll.add_widget(box)
         self.add_widget(scroll)
 
@@ -207,6 +211,14 @@ class HomeScreen(Screen):
         self.refresh_btn.bind(on_release=lambda *_: self._refresh_hero())
         top.add_widget(self.refresh_btn)
         box.add_widget(top)
+
+        # Banner DEMO (oculto salvo modo de prueba).
+        self.demo_pill = DemoPill()
+        box.add_widget(self.demo_pill)
+
+        # En pantallas altas el contenido queda centrado: el espacio
+        # extra se reparte entre los dos separadores flexibles.
+        box.add_widget(_flex_spacer())
 
         # Tarjeta hero (32 dp).
         hero = _solid_card(padding=20, radius=R_HERO)
@@ -319,6 +331,7 @@ class HomeScreen(Screen):
         band.add_widget(band_row)
         band.height = dp(54 + 2 * 16)
         box.add_widget(band)
+        box.add_widget(_flex_spacer())
         self.reset()
 
     def _update_bg(self, *_args) -> None:
@@ -337,7 +350,11 @@ class HomeScreen(Screen):
 
     # ---- estado ----
 
+    def set_demo(self, demo: bool) -> None:
+        self.demo_pill.set_visible(demo)
+
     def reset(self) -> None:
+        self.demo_pill.set_visible(False)
         self._last_snap = None
         self.hero_state.text = "—"
         self.hero_state.color = MINT
@@ -434,5 +451,5 @@ class HomeScreen(Screen):
             card["value"].text = "—"
             card["value"].color = WHITE
         else:
-            card["value"].text = f"{value:.{decimals}f}"
+            card["value"].text = _fmt_num(value, decimals)
             card["value"].color = quality_rgba(color)
